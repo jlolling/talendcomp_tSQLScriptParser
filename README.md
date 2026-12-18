@@ -4,6 +4,22 @@ Splits a SQL script into single statements and iterates over them. The script co
 
 ![Simple job](doc/mysql_example.png)
 
+## Settings
+
+Text fields contain Java code: text in double quotes (`"UTF-8"`), context variables and `globalMap` values are possible. Check boxes are fixed when the job code is generated.
+
+| Setting | Default | Description |
+|---|---|---|
+| Read script from file | off | On: the script is read from a file. Off: the script is the content of *SQL script*. |
+| File \*.sql | `"/path/to/myscript.sql"` | Only with *Read script from file*: the script file. Windows and old Mac line breaks are converted to LF. |
+| File encoding | `"UTF-8"` | Only with *Read script from file*: the encoding of the file. Empty means the default encoding of the JVM. |
+| SQL script | `"update mytable set somefield=1; call my_procedure();"` | Only without *Read script from file*: the script. Line breaks in the field are part of the script. |
+| Remove block comments (line comments are always removed) | off | Removes block comments (`/* ... */`). They are kept by default because Oracle hints are block comments. Line comments (`-- ...`) are always removed. |
+| Detect block statements | on | Keeps PL/SQL blocks and procedure code (`DECLARE`, `BEGIN`, `CREATE PROCEDURE/FUNCTION/PACKAGE/TRIGGER`) together; such a block ends with a line containing only `/` or at the end of the script. Off: every `;` ends a statement. PostgreSQL dollar quotes (`$$ ... $$`) are always kept together. |
+| Detect bind variables like :var1 and replace it by prepared parameter ? | on | Replaces named bind variables (`:customer_id`) by `?`, the values are set by index in the row component (*Use PreparedStatement*). Off: the statements keep `:name`. |
+
+Return values for the iteration: `STATEMENT_SQL` (current statement), `STATEMENT_INDEX` (starting with 0), `STATEMENT_TYPE` (`query`, `update`, `start` or `other`) and `STATEMENT_COUNT`. Details in the documentation.
+
 ## Documentation
 
 - [tSQLScriptParser](doc/tSQLScriptParser.md): settings, how the script is split, bind variables, scenarios
