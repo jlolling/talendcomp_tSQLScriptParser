@@ -1,23 +1,26 @@
-# Talend Compopnent tSQLScriptParser
-Talend component to parse a SQL script. 
+# Talend component tSQLScriptParser
 
-You can define the SQL script inside the component SQL field or read the script from a file.
+Splits a SQL script into single statements and iterates over them. The script comes from the component field or from a file. A database component in the iteration (`tDBRow`, `tPostgresqlRow` ...) runs one statement per iteration and takes it from the return value `STATEMENT_SQL`. PL/SQL blocks, comments, text constants and named bind variables are handled.
 
-Use the Iterate flow from the component to trigger the run for the statements (statement by statement) in a tDBRow component.
-The tDBRow component can take the current single statement from a return value of the component.
+![Simple job](doc/mysql_example.png)
 
-Very simple example:
+## Documentation
 
-![Demo job design](https://github.com/jlolling/talendcomp_tSQLScriptParser/blob/master/doc/mysql_example.png)
+- [tSQLScriptParser](doc/tSQLScriptParser.md): settings, how the script is split, bind variables, scenarios
 
-Example with prepared statements (setup the parameter value happen in the tPostgresRow component):
+## Compatibility
 
-![Demo job design](https://github.com/jlolling/talendcomp_tSQLScriptParser/blob/master/doc/tSQLScriptParser_example_with_prepared_statements.png)
+The component works with Talend Studio and with [Talaxie](https://talaxie.github.io/), the open source alternative to Talend Studio.
+Since version 2.0 the component is built for Java 17 and therefore needs a Studio and job runtime with Java 17 (Talend 8 or Talaxie).
 
-Better design with a separate connection component and a proper transaction handling:
+Please download the component ONLY from the Releases section on the right side of this overview page.
 
-![Demo job design](https://github.com/jlolling/talendcomp_tSQLScriptParser/blob/master/doc/scenario_row.png)
+## Build and tests
 
-Here a design of a generic job running SQL scripts:
+```bash
+mvn clean install       # test, assemble the component into target/components
+```
 
-![Demo job design](https://github.com/jlolling/talendcomp_tSQLScriptParser/blob/master/doc/tSQLScriptParser_Generic_script_job.png)
+- `TestParseSQL`, `TestParserIssues`: the parser.
+- `TestTemplates`: translates and compiles the javajet templates and generates them with the default settings ([mock-talend-javajet](https://github.com/jlolling/mock-talend-javajet)).
+- `TestTemplatesGenerated`: generates the job code from the real templates, compiles and runs it.

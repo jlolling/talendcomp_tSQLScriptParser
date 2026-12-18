@@ -257,18 +257,77 @@ public class SQLStatement implements Serializable {
     }
 
     private int checkType() {
-        int sqlType;
         sql_temp = sql.trim().toLowerCase();
-        if ((sql_temp.startsWith("insert") || sql_temp.startsWith("update")) || sql_temp.startsWith("delete")) {
-            sqlType = UPDATE;
-        } else if (sql_temp.startsWith("select")) {
-            sqlType = QUERY;
-        } else if (sql_temp.startsWith("start") || sql_temp.startsWith("@")) {
-            sqlType = START;
-        } else {
-            sqlType = OTHER;
+        String code = SQLParser.removeAllComments(sql_temp).trim();
+        if (code.startsWith("(")) {
+        	// (select ...) union (select ...)
+        	return QUERY;
         }
-        return sqlType;
+        String keyword = firstWord(code);
+        if (keyword.equals("with")) {
+        	// the statement after the common table expressions decides
+        	keyword = mainKeywordAfterWith(code);
+        }
+        return typeOfKeyword(keyword);
+    }
+
+    private static int typeOfKeyword(String keyword) {
+    	switch (keyword) {
+    	case "insert":
+    	case "update":
+    	case "delete":
+    		return UPDATE;
+    	case "select":
+    	case "explain":
+    	case "show":
+    	case "values":
+    		return QUERY;
+    	case "start":
+    		return START;
+    	default:
+    		return keyword.startsWith("@") ? START : OTHER;
+    	}
+    }
+
+    private static String firstWord(String code) {
+    	int i = 0;
+    	while (i < code.length() && (Character.isLetterOrDigit(code.charAt(i)) || code.charAt(i) == '_' || (i == 0 && code.charAt(i) == '@'))) {
+    		i++;
+    	}
+    	return code.substring(0, i);
+    }
+
+    /**
+     * Finds the first select, insert, update or delete outside of parentheses and text constants
+     * after "with name as (...), ...".
+     */
+    private static String mainKeywordAfterWith(String code) {
+    	int depth = 0;
+    	boolean inString = false;
+    	boolean inQuoted = false;
+    	for (int i = 4; i < code.length(); i++) {
+    		char c = code.charAt(i);
+    		if (inString) {
+    			inString = c != '\'';
+    		} else if (inQuoted) {
+    			inQuoted = c != '"';
+    		} else if (c == '\'') {
+    			inString = true;
+    		} else if (c == '"') {
+    			inQuoted = true;
+    		} else if (c == '(') {
+    			depth++;
+    		} else if (c == ')') {
+    			depth--;
+    		} else if (depth == 0 && Character.isLetter(c) && (Character.isLetterOrDigit(code.charAt(i - 1)) || code.charAt(i - 1) == '_') == false) {
+    			String word = firstWord(code.substring(i));
+    			if (word.equals("select") || word.equals("insert") || word.equals("update") || word.equals("delete") || word.equals("values")) {
+    				return word;
+    			}
+    			i = i + word.length() - 1;
+    		}
+    	}
+    	return "with";
     }
 
     public void setHidden(boolean hidden_loc) {

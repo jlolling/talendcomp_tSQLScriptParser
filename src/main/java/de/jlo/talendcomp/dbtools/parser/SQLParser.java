@@ -140,6 +140,8 @@ public final class SQLParser {
             if (text.length() > 1) {
                 SQLStatement.resetIndex();
                 boolean inStringConstant = false;
+                boolean inQuotedIdentifier = false; // "..." identifier (or MySQL string)
+                String dollarTag = null; // PostgreSQL dollar quote $$ or $tag$, null outside
                 boolean inLineComment = false;
                 boolean inBlockComment = false;
                 boolean endOfStatement = false;
@@ -163,9 +165,33 @@ public final class SQLParser {
                     } else {
                         c1 = ' ';
                     }
-                    if (inStringConstant == false && inLineComment == false && inBlockComment == false) {
-                        if (c == '\'') { // String-Konstante ??
-                            inStringConstant = true; // es ist ein String-Beginn !
+                    if (inStringConstant == false && inQuotedIdentifier == false && dollarTag == null && inLineComment == false && inBlockComment == false) {
+                        String tag = (c == '$') ? findDollarQuoteTag(text, i) : null;
+                        if (tag != null) {
+                        	// PostgreSQL dollar quote: the body (with its ;) belongs to the statement
+                        	if (endOfStatement) {
+                        		endOfStatement = false;
+                        		as = i;
+                        	}
+                        	dollarTag = tag;
+                        	// the body is protected by the quotes, the statement ends with the next ; after them
+                        	plsql = false;
+                        	plsqlTested = true;
+                        	isNotEmpty = true;
+                        	temp.append(tag);
+                        	i = i + tag.length() - 1;
+                        } else if (c == '\'' || c == '"') { // String-Konstante oder quoted identifier
+                        	if (endOfStatement) {
+                        		// the statement starts with a quote
+                        		endOfStatement = false;
+                        		as = i;
+                        	}
+                        	if (c == '\'') {
+                        		inStringConstant = true; // es ist ein String-Beginn !
+                        	} else {
+                        		inQuotedIdentifier = true;
+                        	}
+                        	isNotEmpty = true;
                             temp.append(c); // Zeichen merken
                         } else if ((c == '/') && (c1 == '*')) { // Möglicher Block-Kommentarbeginn ?
                             // ok es ist ein Block-Kommentar !
@@ -215,6 +241,9 @@ public final class SQLParser {
                                 temp.setLength(0);
                                 plsql = false;
                                 isNotEmpty = false;
+                                // the flags belong to the finished statement
+                                isPreparedStatement = false;
+                                hasNamedParams = false;
                         	}
                         } else { // nur normale Zeichen
                             if (endOfStatement) { // vorheriges Statement-Ende gefunden,
@@ -279,6 +308,19 @@ public final class SQLParser {
                                 inStringConstant = false;
                             }
                             temp.append(c); // die Zeichen sind aber wichtig !
+                        } else if (inQuotedIdentifier) {
+                            if (c == '"') {
+                            	inQuotedIdentifier = false;
+                            }
+                            temp.append(c);
+                        } else if (dollarTag != null) {
+                        	if (text.startsWith(dollarTag, i)) {
+                        		temp.append(dollarTag);
+                        		i = i + dollarTag.length() - 1;
+                        		dollarTag = null;
+                        	} else {
+                        		temp.append(c);
+                        	}
                         }
                     }
                 } // Ende der ersten Schleife in a steht nun der Beginn der zu überspringenden Textstelle
@@ -286,13 +328,20 @@ public final class SQLParser {
                 if (!endOfStatement && (i == text.length())) {
                     // in temp ist nun ein komplettes Statement enthalten und der text ist durch !
                     final String remainingText = temp.toString().trim();
-                    if (autoDetectPLSQL && testForPLSQL(remainingText.toUpperCase(), 0)) {
+                    if (plsql || (autoDetectPLSQL && testForPLSQL(remainingText.toUpperCase(), 0))) {
+                    	// the last block of the script without the closing / is a statement as well
                     	plsql = true;
+                    	if (remainingText.isEmpty() == false) {
+                            final SQLStatement sql = new SQLStatement(remainingText);
+                            sql.setTextRange(as, i - 1);
+                            parsedStatements.add(sql);
+                    	}
                     } else {
                         if (remainingText.length() > 2) {
                             if (isPreparedStatement) {
                                 final SQLStatement statement = new SQLStatement(remainingText);
                                 statement.setPrepared(true);
+                                statement.setHasNamedParams(hasNamedParams);
                                 setupPreparedStatementParams(statement);
                                 statement.setTextRange(as, i - 1);
                                 parsedStatements.add(statement);
@@ -620,7 +669,7 @@ public final class SQLParser {
     	case SQLStatement.QUERY: return "query";
     	case SQLStatement.START: return "start";
     	case SQLStatement.UPDATE: return "update";
-    	default: return "unknwon";
+    	default: return "unknown";
     	}
     }
     
@@ -1079,13 +1128,17 @@ public final class SQLParser {
         int i = 0;
         int paramIndex = 0;
         boolean inStringConstant = false;
+        boolean inQuotedIdentifier = false;
+        String dollarTag = null;
         boolean inLineComment = false;
         boolean inBlockComment = false;
         boolean inParamComment = false;
         boolean inParamName = false;
-        boolean hasNamedParameter = false;
-        StringBuffer paramName = new StringBuffer();
+        StringBuilder paramName = new StringBuilder();
         final String sqlcode = ps.getSQL();
+        // the SQL code with the named parameters replaced by ?
+        final StringBuilder result = new StringBuilder(sqlcode.length());
+        boolean hasNamedParameter = false;
         for (i = 0; i < sqlcode.length(); i++) {
             c = sqlcode.charAt(i); // Zeichen lesen
             if (i < sqlcode.length() - 1) {
@@ -1093,50 +1146,77 @@ public final class SQLParser {
             } else {
                 c1 = ' ';
             }
-            if (!inStringConstant && !inLineComment && !inBlockComment) {
+            if (inParamName) {
+            	if (isParamNamePart(c)) {
+            		paramName.append(c);
+            		c0 = c;
+            		continue;
+            	} else {
+            		// the name ends before this character, it is processed as usual
+            		param.setName(paramName.toString());
+            		inParamName = false;
+            	}
+            }
+            if (dollarTag != null) {
+            	// inside a dollar quote nothing is a parameter
+            	if (sqlcode.startsWith(dollarTag, i)) {
+            		result.append(dollarTag);
+            		i = i + dollarTag.length() - 1;
+            		dollarTag = null;
+            		c0 = '$';
+            	} else {
+            		result.append(c);
+            		c0 = c;
+            	}
+            	continue;
+            }
+            if (!inStringConstant && !inQuotedIdentifier && !inLineComment && !inBlockComment && c == '$') {
+            	String tag = findDollarQuoteTag(sqlcode, i);
+            	if (tag != null) {
+            		dollarTag = tag;
+            		result.append(tag);
+            		i = i + tag.length() - 1;
+            		c0 = '$';
+            		continue;
+            	}
+            }
+            result.append(c);
+            if (!inStringConstant && !inQuotedIdentifier && !inLineComment && !inBlockComment) {
                 if (c == '\'') { // String-Konstante ??
                     inStringConstant = true; // es ist ein String-Beginn !
-                    inParamName = false;
+                } else if (c == '"') {
+                	inQuotedIdentifier = true;
                 } else if ((c == '/') && (c1 == '*')) { // Möglicher Block-Kommentarbeginn ?
                     // ok es ist ein Block-Kommentar !
                     inBlockComment = true;
-                    if ((lastParamPos == i - 1) && inParamName == false) {
+                    if (lastParamPos == i - 1) {
                         inParamComment = true;
                     }
                     i++; // Zeiger ein weiter da zwei Zeichen analysiert wurden
-                    paramName = new StringBuffer();
-                    inParamName = false;
+                    result.append(c1);
+                    paramName = new StringBuilder();
                 } else if ((c == '-') && (c1 == '-')) { // Inline-Kommentar ?
-                    // Inline-Kommentar gefunden !
                     inLineComment = true;
                     i++; // Zeiger ein weiter da zwei Zeichen analysiert wurden
-                    // Line-Kommentare nicht in die SQL-Anweisung mit aufnehmen - Performance !
-                    inParamName = false;
-                } else if (inParamName) {
-                	if (Character.isWhitespace(c) || c == ' ' || c == ',') {
-                        param.setName(paramName.toString());
-                        inParamName = false;
-                	} else {
-                    	paramName.append(c);
-                	}
-                } else { // nur normale Zeichen
-                    if (c == '?') {
-                        // Parameter gefunden
-                        param = new SQLPSParam();
-                        param.setIndex(++paramIndex);
-                        ps.addParam(param);
-                        lastParamPos = i;
-                        inParamName = false;
-                    } else if (c0 != ':' && c == ':' && Character.isLetter(c1)) {
-                        param = new SQLPSParam();
-                        param.setIndex(++paramIndex);
-                        param.setNamedParam(true);
-                        ps.addParam(param);
-                        lastParamPos = i;
-                        inParamName = true;
-                        paramName = new StringBuffer();
-                        hasNamedParameter = true;
-                    }
+                    result.append(c1);
+                } else if (c == '?') {
+                    // Parameter gefunden
+                    param = new SQLPSParam();
+                    param.setIndex(++paramIndex);
+                    ps.addParam(param);
+                    lastParamPos = i;
+                } else if (c0 != ':' && c == ':' && Character.isLetter(c1)) {
+                	// named parameter :name, replaced by ?
+                    param = new SQLPSParam();
+                    param.setIndex(++paramIndex);
+                    param.setNamedParam(true);
+                    ps.addParam(param);
+                    result.setLength(result.length() - 1);
+                    result.append('?');
+                    lastParamPos = i;
+                    inParamName = true;
+                    paramName = new StringBuilder();
+                    hasNamedParameter = true;
                 }
             } else {
                 // das Ende der zu überspringenden Textpassagen finden
@@ -1149,6 +1229,7 @@ public final class SQLParser {
                     if ((c == '*') && (c1 == '/')) {
                         inBlockComment = false;
                         i++; // Zeiger korrigieren
+                        result.append(c1);
                         if (inParamComment && param != null) {
                             param.setName(paramName.toString());
                         }
@@ -1165,6 +1246,10 @@ public final class SQLParser {
                     if (c == '\'') {
                         inStringConstant = false;
                     }
+                } else if (inQuotedIdentifier) {
+                	if (c == '"') {
+                		inQuotedIdentifier = false;
+                	}
                 }
             }
             c0 = c;
@@ -1173,15 +1258,42 @@ public final class SQLParser {
         	param.setName(paramName.toString());
         }
         if (hasNamedParameter) {
-    		String sql = ps.getSQL();
-    		StringReplacer sr = new StringReplacer(sql);
-    		for (SQLPSParam p : ps.getParams()) {
-    			if (p.isNamedParam()) {
-    				sr.replace(":" + p.getName(), "?");
-    			}
-    		}
-    		ps.setSQL(sr.getResultText());
+        	ps.setHasNamedParams(true);
+    		ps.setSQL(result.toString());
         }
+    }
+
+    /**
+     * Checks for the start of a PostgreSQL dollar quote ($$ or $tag$) at the position.
+     * A $ after a letter, digit or _ is part of a name (v$session), $1 is a positional parameter.
+     * @return the tag including both $, or null
+     */
+    static String findDollarQuoteTag(String text, int pos) {
+    	if (text.charAt(pos) != '$') {
+    		return null;
+    	}
+    	if (pos > 0) {
+    		char before = text.charAt(pos - 1);
+    		if (Character.isLetterOrDigit(before) || before == '_' || before == '$') {
+    			return null;
+    		}
+    	}
+    	int i = pos + 1;
+    	while (i < text.length()) {
+    		char c = text.charAt(i);
+    		if (c == '$') {
+    			return text.substring(pos, i + 1);
+    		} else if ((i == pos + 1 && (Character.isLetter(c) || c == '_')) || (i > pos + 1 && (Character.isLetterOrDigit(c) || c == '_'))) {
+    			i++;
+    		} else {
+    			return null;
+    		}
+    	}
+    	return null;
+    }
+
+    private static boolean isParamNamePart(char c) {
+    	return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
     }
 
     public static String removePSComments(String sql) {
