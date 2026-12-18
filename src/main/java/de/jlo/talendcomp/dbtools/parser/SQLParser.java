@@ -141,6 +141,7 @@ public final class SQLParser {
                 SQLStatement.resetIndex();
                 boolean inStringConstant = false;
                 boolean inQuotedIdentifier = false; // "..." identifier (or MySQL string)
+                String dollarTag = null; // PostgreSQL dollar quote $$ or $tag$, null outside
                 boolean inLineComment = false;
                 boolean inBlockComment = false;
                 boolean endOfStatement = false;
@@ -164,8 +165,22 @@ public final class SQLParser {
                     } else {
                         c1 = ' ';
                     }
-                    if (inStringConstant == false && inQuotedIdentifier == false && inLineComment == false && inBlockComment == false) {
-                        if (c == '\'' || c == '"') { // String-Konstante oder quoted identifier
+                    if (inStringConstant == false && inQuotedIdentifier == false && dollarTag == null && inLineComment == false && inBlockComment == false) {
+                        String tag = (c == '$') ? findDollarQuoteTag(text, i) : null;
+                        if (tag != null) {
+                        	// PostgreSQL dollar quote: the body (with its ;) belongs to the statement
+                        	if (endOfStatement) {
+                        		endOfStatement = false;
+                        		as = i;
+                        	}
+                        	dollarTag = tag;
+                        	// the body is protected by the quotes, the statement ends with the next ; after them
+                        	plsql = false;
+                        	plsqlTested = true;
+                        	isNotEmpty = true;
+                        	temp.append(tag);
+                        	i = i + tag.length() - 1;
+                        } else if (c == '\'' || c == '"') { // String-Konstante oder quoted identifier
                         	if (endOfStatement) {
                         		// the statement starts with a quote
                         		endOfStatement = false;
@@ -298,6 +313,14 @@ public final class SQLParser {
                             	inQuotedIdentifier = false;
                             }
                             temp.append(c);
+                        } else if (dollarTag != null) {
+                        	if (text.startsWith(dollarTag, i)) {
+                        		temp.append(dollarTag);
+                        		i = i + dollarTag.length() - 1;
+                        		dollarTag = null;
+                        	} else {
+                        		temp.append(c);
+                        	}
                         }
                     }
                 } // Ende der ersten Schleife in a steht nun der Beginn der zu überspringenden Textstelle
@@ -1106,6 +1129,7 @@ public final class SQLParser {
         int paramIndex = 0;
         boolean inStringConstant = false;
         boolean inQuotedIdentifier = false;
+        String dollarTag = null;
         boolean inLineComment = false;
         boolean inBlockComment = false;
         boolean inParamComment = false;
@@ -1131,6 +1155,29 @@ public final class SQLParser {
             		// the name ends before this character, it is processed as usual
             		param.setName(paramName.toString());
             		inParamName = false;
+            	}
+            }
+            if (dollarTag != null) {
+            	// inside a dollar quote nothing is a parameter
+            	if (sqlcode.startsWith(dollarTag, i)) {
+            		result.append(dollarTag);
+            		i = i + dollarTag.length() - 1;
+            		dollarTag = null;
+            		c0 = '$';
+            	} else {
+            		result.append(c);
+            		c0 = c;
+            	}
+            	continue;
+            }
+            if (!inStringConstant && !inQuotedIdentifier && !inLineComment && !inBlockComment && c == '$') {
+            	String tag = findDollarQuoteTag(sqlcode, i);
+            	if (tag != null) {
+            		dollarTag = tag;
+            		result.append(tag);
+            		i = i + tag.length() - 1;
+            		c0 = '$';
+            		continue;
             	}
             }
             result.append(c);
@@ -1214,6 +1261,35 @@ public final class SQLParser {
         	ps.setHasNamedParams(true);
     		ps.setSQL(result.toString());
         }
+    }
+
+    /**
+     * Checks for the start of a PostgreSQL dollar quote ($$ or $tag$) at the position.
+     * A $ after a letter, digit or _ is part of a name (v$session), $1 is a positional parameter.
+     * @return the tag including both $, or null
+     */
+    static String findDollarQuoteTag(String text, int pos) {
+    	if (text.charAt(pos) != '$') {
+    		return null;
+    	}
+    	if (pos > 0) {
+    		char before = text.charAt(pos - 1);
+    		if (Character.isLetterOrDigit(before) || before == '_' || before == '$') {
+    			return null;
+    		}
+    	}
+    	int i = pos + 1;
+    	while (i < text.length()) {
+    		char c = text.charAt(i);
+    		if (c == '$') {
+    			return text.substring(pos, i + 1);
+    		} else if ((i == pos + 1 && (Character.isLetter(c) || c == '_')) || (i > pos + 1 && (Character.isLetterOrDigit(c) || c == '_'))) {
+    			i++;
+    		} else {
+    			return null;
+    		}
+    	}
+    	return null;
     }
 
     private static boolean isParamNamePart(char c) {

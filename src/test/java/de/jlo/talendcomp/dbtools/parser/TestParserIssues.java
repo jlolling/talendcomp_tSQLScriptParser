@@ -118,6 +118,68 @@ public class TestParserIssues {
 	}
 
 	@Test
+	public void testStatementTypesOfQueries() {
+		SQLParser p = parse("with c as (select 1 as a from t), d as (select a from c) select * from d;\n"
+				+ "with recursive r(n) as (values (1) union all select n + 1 from r where n < 3) select n from r;\n"
+				+ "with old as (select id from t where x = 'update') delete from t where id in (select id from old);\n"
+				+ "/* hint */ select 1 from t;\n"
+				+ "(select 1 from t) union (select 2 from t);\n"
+				+ "explain select * from t;\n"
+				+ "show tables;\n"
+				+ "values (1), (2);\n"
+				+ "merge into t using s on (t.id = s.id) when matched then update set a = 1;\n"
+				+ "call my_proc()");
+		assertEquals(10, p.getStatementCount());
+		assertEquals("query", p.getStatementTypeAt(0));
+		assertEquals("query", p.getStatementTypeAt(1));
+		assertEquals("update", p.getStatementTypeAt(2));
+		assertEquals("query", p.getStatementTypeAt(3));
+		assertEquals("query", p.getStatementTypeAt(4));
+		assertEquals("query", p.getStatementTypeAt(5));
+		assertEquals("query", p.getStatementTypeAt(6));
+		assertEquals("query", p.getStatementTypeAt(7));
+		assertEquals("other", p.getStatementTypeAt(8));
+		assertEquals("other", p.getStatementTypeAt(9));
+	}
+
+	@Test
+	public void testPostgresDoBlock() {
+		SQLParser p = parse("do $$\nbegin\n  perform 1;\n  raise notice 'a;b';\nend\n$$;\nselect 1;");
+		assertEquals(2, p.getStatementCount());
+		assertEquals("do $$\nbegin\n  perform 1;\n  raise notice 'a;b';\nend\n$$", p.getStatementSQLAt(0));
+		assertEquals("select 1", p.getStatementSQLAt(1));
+	}
+
+	/**
+	 * CREATE FUNCTION starts a block, the dollar quoted body ends it at the next ; without a / line.
+	 */
+	@Test
+	public void testPostgresFunctionWithTag() {
+		String function = "create or replace function f(x integer) returns integer as $body$\n"
+				+ "declare\n  y integer := x; -- comment $$ inside\nbegin\n  return y + :z;\nend;\n$body$ language plpgsql";
+		SQLParser p = parse(function + ";\nselect f(1);\n");
+		assertEquals(2, p.getStatementCount());
+		assertEquals(function, p.getStatementSQLAt(0));
+		assertEquals("select f(1)", p.getStatementSQLAt(1));
+	}
+
+	@Test
+	public void testDollarInNamesAndParameters() {
+		SQLParser p = parse("select * from v$session where id = $1; select 'x$$y' from t");
+		assertEquals(2, p.getStatementCount());
+		assertEquals("select * from v$session where id = $1", p.getStatementSQLAt(0));
+		assertEquals("select 'x$$y' from t", p.getStatementSQLAt(1));
+	}
+
+	@Test
+	public void testBindVariableAfterDollarQuote() {
+		SQLParser p = parse("insert into t (body, id) values ($$ :no_param ? $$, :id)");
+		assertEquals("insert into t (body, id) values ($$ :no_param ? $$, ?)", p.getStatementSQLAt(0));
+		assertEquals(1, p.getStatementAt(0).getParams().size());
+		assertEquals("id", p.getStatementAt(0).getParams().get(0).getName());
+	}
+
+	@Test
 	public void testRemoveComments() {
 		SQLParser p = new SQLParser();
 		p.setIncludeComments(false);

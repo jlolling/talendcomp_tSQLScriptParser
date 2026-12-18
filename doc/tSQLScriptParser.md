@@ -2,7 +2,7 @@
 
 Talend component that splits a SQL script into single statements and iterates over them. A database component in the iteration (`tDBRow`, `tPostgresqlRow`, `tMysqlRow` ...) runs one statement per iteration.
 
-> **Applies to:** component version 1.8 (`pom.xml`), code state December 2026.
+> **Applies to:** component version 2.0 (`pom.xml`), code state December 2026.
 
 ## Contents
 
@@ -27,7 +27,7 @@ The component has no database connection itself. It only prepares the statements
 
 ## Installation
 
-- Since version 1.8 the component is built for **Java 17**. It needs a Talend Studio and a job runtime with Java 17 (Talend 8 or [Talaxie](https://talaxie.github.io/)).
+- Since version 2.0 the component is built for **Java 17**. It needs a Talend Studio and a job runtime with Java 17 (Talend 8 or [Talaxie](https://talaxie.github.io/)).
 - Download the component from the [Releases](https://github.com/jlolling/talendcomp_tSQLScriptParser/releases) of the project, or build it with `mvn install` (folder `target/components/tSQLScriptParser`).
 - Copy the folder `tSQLScriptParser` into the user component folder of your Studio.
 - The component is in the palette under **Databases**.
@@ -55,7 +55,7 @@ The column *Input* names the kind of field:
 | File \*.sql | `SCRIPT_FILE` | Java code (String, file path) | yes | `"/path/to/myscript.sql"` | Only with *Read script from file*: the script file. Windows (CR LF) and old Mac (CR) line breaks are converted to LF. |
 | File encoding | `FILE_ENCODING` | Java code (String) | | `"UTF-8"` | Only with *Read script from file*: the encoding of the file. Empty means the default encoding of the JVM. |
 | SQL script | `SQL_SCRIPT` | Java code (String) | yes | `"update mytable set somefield=1; call my_procedure();"` | Only without *Read script from file*: the script. Line breaks in the field are part of the script, like the query of a database input component. Do not break lines outside of string literals. |
-| Remove Comments | `REMOVE_COMMENTS` | Check box | | off | Removes block comments (`/* ... */`). They are kept by default because Oracle hints are block comments (`/*+ parallel(4) */`). Line comments (`-- ...`) are **always** removed. |
+| Remove block comments (line comments are always removed) | `REMOVE_COMMENTS` | Check box | | off | Removes block comments (`/* ... */`). They are kept by default because Oracle hints are block comments (`/*+ parallel(4) */`). Line comments (`-- ...`) are **always** removed. |
 | Detect block statements | `USE_SCRIPT_DETECTING` | Check box | | on | Detects PL/SQL blocks and procedure code, which contain `;` themselves (see [PL/SQL blocks](#plsql-blocks)). Off: every `;` ends a statement. |
 | Detect bind variables like :var1 and replace it by prepared parameter ? | `DETECTING_BIND_VARIABLES` | Check box | | on | Replaces named bind variables (`:customer_id`) by `?` (see [Bind variables](#bind-variables-and-prepared-statements)). Off: the statements keep `:name`. |
 
@@ -64,7 +64,7 @@ There are no advanced settings besides the release label.
 ## How the script is split
 
 - A `;` ends a statement. The `;` is not part of the statement, leading and trailing white space is removed.
-- A `;` inside a text constant (`'a;b'`), inside double quotes (`"a;b"`, a quoted identifier or a MySQL string) or inside a comment does not end a statement. Two single quotes inside a text (`'it''s'`) are part of the text.
+- A `;` inside a text constant (`'a;b'`), inside double quotes (`"a;b"`, a quoted identifier or a MySQL string), inside a PostgreSQL dollar quote (`$$ ... $$`, `$body$ ... $body$`) or inside a comment does not end a statement. Two single quotes inside a text (`'it''s'`) are part of the text.
 - Line comments (`-- ...`) are removed. Block comments are kept unless *Remove Comments* is on.
 - Empty statements (`;;`, a script of only comments) are skipped.
 - The last statement does not need a `;`.
@@ -88,6 +88,22 @@ select 1 from dual;
 
 gives three statements, the second is `begin\n  my_proc();\nend;`.
 
+### PostgreSQL dollar quotes
+
+Code in dollar quotes (`$$ ... $$` or `$tag$ ... $tag$`) is taken as is: its `;`, comments, `?` and `:name` are not changed. The statement ends with the next `;` after the closing quote, also for `CREATE FUNCTION` (no `/` line needed):
+
+```sql
+create or replace function add_one(x integer) returns integer as $body$
+begin
+  return x + 1;
+end;
+$body$ language plpgsql;
+do $$ begin perform add_one(1); end $$;
+select add_one(2);
+```
+
+gives three statements. A `$` after a letter, digit or `_` is part of a name (`v$session`), `$1` is a positional parameter.
+
 ## Bind variables and prepared statements
 
 A statement with `?` or with named bind variables (`:name`) is a prepared statement. With *Detect bind variables* every `:name` (letters, digits, `_`, `$`, `#`) is replaced by `?`:
@@ -107,7 +123,7 @@ The parameter values are set in the row component: activate *Use PreparedStateme
 | `STATEMENT_COUNT` | Integer | flow | Number of statements of the script. Set before the first iteration, also if the script is empty (`0`). |
 | `STATEMENT_INDEX` | Integer | flow | Index of the current statement, starting with **0**. |
 | `STATEMENT_SQL` | String | flow | The current statement. |
-| `STATEMENT_TYPE` | String | flow | `query` (starts with `select`), `update` (`insert`, `update`, `delete`), `start` (SQL\*Plus `start` / `@`) or `other` (everything else, also DDL, `call`, `merge`, `with ... select` and blocks). |
+| `STATEMENT_TYPE` | String | flow | `query` (`select`, `with ... select`, `explain`, `show`, `values`, or starting with `(`), `update` (`insert`, `update`, `delete`, also `with ... insert/update/delete`), `start` (SQL\*Plus `start` / `@`) or `other` (everything else: DDL, `call`, `merge`, blocks). Leading comments are skipped. |
 | `ERROR_MESSAGE` | String | after | The error message if the file could not be read. |
 
 Read them in the iteration with `((String) globalMap.get("tSQLScriptParser_1_STATEMENT_SQL"))`.
@@ -148,10 +164,9 @@ The file name comes from a context variable. Every statement runs in one transac
 
 ## Known limitations
 
-- PostgreSQL code in dollar quotes (`$$ ... $$`, for example `DO $$ begin ... end $$;` or function bodies) is not recognized: its `;` split the statement. Use `CREATE FUNCTION` with *Detect block statements* and end it with a `/` line, or put such code into its own script.
 - MySQL `DELIMITER` commands and SQL Server `GO` are not supported.
-- `with ... select` and other queries that do not start with `select` have the type `other`.
 - Line comments cannot be kept.
+- Up to version 1.7 `with ... select`, `explain`, `show` and `values` had the type `other`, and dollar quoted code was split at its `;`.
 
 ## Troubleshooting
 
